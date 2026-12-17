@@ -6,6 +6,7 @@ import objc
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QColorDialog, QFontDialog, QInputDialog
 from PyQt6.QtCore import Qt, QTimer, QTime, QDate, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QColor
+from PyQt6.sip import isdeleted
 from AppKit import NSWorkspace, NSProcessInfo
 
 class WeatherThread(QThread):
@@ -43,15 +44,49 @@ class NowPlayingThread(QThread):
     def __init__(self):
         super().__init__()
         self._alive = True
+        self.proc = None
 
     def run(self):
         try:
-            cmd = ["nowplaying-cli", "get", "artist", "title"]
-            output = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=2).decode("utf-8").splitlines()
+            cli = "/opt/homebrew/bin/nowplaying-cli"
+            if not os.path.exists(cli):
+                import shutil
+                cli = shutil.which("nowplaying-cli") or "nowplaying-cli"
+            cmd = [cli, "get", "artist", "title"]
+            if not self._alive:
+                return
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                stdout_data, _ = self.proc.communicate(timeout=5)
+            except Exception:
+                if self.proc:
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+                stdout_data = b""
+            if not self._alive:
+                return
+            output = stdout_data.decode("utf-8").splitlines()
             if self._alive and len(output) >= 2:
                 artist, title = output[0].strip(), output[1].strip()
-                if artist != "null" and title != "null" and (artist or title):
-                    text = f"♪ {artist} - {title}"
+                artist_val = artist if artist != "null" and artist else ""
+                title_val = title if title != "null" and title else ""
+                if artist_val and title_val:
+                    text = f"♪ {artist_val} - {title_val}"
+                elif title_val:
+                    text = f"♪ {title_val}"
+                elif artist_val:
+                    text = f"♪ {artist_val}"
+                else:
+                    text = ""
+                if text:
+                    self.data_ready.emit((text[:57] + '..') if len(text) > 60 else text)
+                    return
+            elif self._alive and len(output) == 1:
+                val = output[0].strip()
+                if val and val != "null":
+                    text = f"♪ {val}"
                     self.data_ready.emit((text[:57] + '..') if len(text) > 60 else text)
                     return
             if self._alive: 
@@ -59,9 +94,17 @@ class NowPlayingThread(QThread):
         except: 
             if self._alive: 
                 self.data_ready.emit("")
+        finally:
+            self.proc = None
 
     def stop(self):
         self._alive = False
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.kill()
+            except Exception:
+                pass
         self.wait()
 
 class ClockWidget(QWidget):
@@ -108,6 +151,10 @@ class ClockWidget(QWidget):
         QTimer.singleShot(3000, self.fetch_weather)
         self.update_info()
         self.resize(800, 500)
+
+    def on_screen_changed(self, target_geom):
+        self.move(target_geom.x() + (target_geom.width() - self.width()) // 2,
+                  target_geom.y() + (target_geom.height() - self.height()) // 2)
 
     def update_styles(self):
         c = self.config.get("color", "rgba(255, 255, 255, 200)")
@@ -167,9 +214,15 @@ class ClockWidget(QWidget):
                 return
             if self.weather_worker:
                 self.weather_worker.deleteLater()
-            self.weather_worker = WeatherThread(self.config.get("weather_city", ""))
-            self.weather_worker.data_ready.connect(self.weather_label.setText)
-            self.weather_worker.start()
+            worker = WeatherThread(self.config.get("weather_city", ""))
+            self.weather_worker = worker
+            worker.data_ready.connect(self.weather_label.setText)
+            def _clear_weather_worker(w=worker):
+                if self.weather_worker is w:
+                    self.weather_worker = None
+                w.deleteLater()
+            worker.finished.connect(_clear_weather_worker)
+            worker.start()
 
     def fetch_music(self):
         if self.music_label.isVisible() and not self.music_worker.isRunning(): 
@@ -181,8 +234,8 @@ class Plugin:
         self.path = os.path.dirname(os.path.abspath(__file__))
         self.config_path = os.path.join(self.path, "kpaperaddon_kclock.json")
         self.config = {}
-        self._load_config()
         self.widget = None
+        self._load_config()
 
         self.workspace_center = NSWorkspace.sharedWorkspace().notificationCenter()
         self.workspace_center.addObserver_selector_name_object_(
@@ -198,6 +251,22 @@ class Plugin:
     def get_actions(self):
         return []
 
+    def on_screen_changed(self):
+        if self.widget is not None:
+            try:
+                from PyQt6.sip import isdeleted
+                if isdeleted(self.widget):
+                    self.widget = None
+                    return
+                kp = self.ktools.plugins.get('kpaper')
+                if kp and hasattr(kp, 'get_target_screen_geometry'):
+                    screen = kp.get_target_screen_geometry()
+                else:
+                    screen = self.ktools.app.primaryScreen().geometry()
+                self.widget.on_screen_changed(screen)
+            except Exception:
+                pass
+
     def update_theme(self):
         pass
 
@@ -208,9 +277,6 @@ class Plugin:
             pass
         
         self._safe_destroy_widget()
-
-        import gc
-        gc.collect()
 
     def _load_config(self):
         default_config = {
@@ -236,15 +302,16 @@ class Plugin:
             print(f"kclock: failed to save config {e}")
             
         self.check_widget_state()
-        if self.widget:
+        if self.widget is not None and not isdeleted(self.widget):
             self.widget.refresh_visibility()
             self.widget.update_styles()
             self.widget.update_info()
 
     def _safe_destroy_widget(self):
-        if self.widget:
-            self.widget.close() 
-            self.widget.deleteLater()
+        if self.widget is not None:
+            if not isdeleted(self.widget):
+                self.widget.close()
+                self.widget.deleteLater()
             self.widget = None
 
     # just pause timers

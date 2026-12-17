@@ -9,91 +9,108 @@
     </pre>
 </div>
 <p align="center">
-    A desktop widget for ktools.
+    Minimalist desktop clock, date, weather, and Now Playing widget for kpaper.
 </p>
 <p align="center">
-    <img src="https://img.shields.io/badge/python-3.12+-blue?style=flat-square" alt="Python">
+    <img src="https://img.shields.io/badge/python-3.9+-blue?style=flat-square" alt="Python">
     <img src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square" alt="Platform">
+    <img src="https://img.shields.io/badge/ktools-2.0.0+-brightgreen?style=flat-square" alt="ktools">
 </p>
 
 ⠀
 
 ## What is kclock?
 
-`kclock` is a simple add-on widget for the `kpaper` engine. It displays the time, date, local weather, and currently playing music directly on your desktop layer. It's entirely passive, meaning it ignores mouse events and sits securely behind all your windows and desktop icons.
-
-### Core Features
-* **Desktop Layer Injection**: Leverages the `kpaper` backend to render itself directly onto the macOS desktop.
-* **Modular Display**: Toggle the Time, Date, Live Weather (via `wttr.in`), and Music (via `nowplaying-cli`) modules on or off.
-* **Sleep-Safe**: Automatically destroys its UI and background threads when macOS goes to sleep, preventing unexpected PyQt crashes on wake.
-
-⠀
+`kclock` (`kpaperaddon_kclock`) is a desktop widget for `kpaper` that displays time, date, local weather, and the currently playing media track directly on your wallpaper without blocking mouse clicks.
 
 ## Screenshots section
 
-<img src="kclock.png" alt="Screenshot" width="600">
+<div align="center">
+<table>
+  <tr>
+    <td align="center"><b>Light Mode</b><br><img src="kclock_light.png" alt="Light Mode" width="420"></td>
+    <td align="center"><b>Dark Mode</b><br><img src="kclock_dark.png" alt="Dark Mode" width="420"></td>
+  </tr>
+</table>
+</div>
+
+## Features
+* **Click-Through Desktop Widget**: Renders on top of your wallpaper while ignoring all mouse clicks.
+* **Four Independent Elements**: Toggle **clock** (`24h` or `12h AM/PM`), **date**, **weather**, and **now playing** independently.
+* **Appearance & City Settings**: Set text color, clock font, secondary font, and weather location from Plugin Manager settings.
+* **Sleep/Wake Awareness**: Pauses background refreshes while your Mac sleeps and resumes on wake.
 
 ⠀
 
 ## How to Use (For Users)
 
-1. Make sure you have the **kpaper** plugin installed and enabled in `ktools` first, as `kclock` relies on its spawning pipeline for rendering.
-2. Install `nowplaying-cli` via Homebrew (`brew install nowplaying-cli`). This is **mandatory** if you want the Music module to work.
-3. Download the `kclock` `.zip` archive from the Releases page.
-4. Open the **ktools Plugin Manager** from your menu bar and click **import plugins** to install it.
-5. Expand `kpaperaddon_kclock` in the manager to see all available settings. Use the buttons (e.g., `toggle clock`, `change city`, `change color`) to customize your widget.
-6. The widget will instantly hot-reload with your new settings.
+1. Install and enable **kpaper** first via **repository manager** (or **import plugins**).
+2. Install **kpaperaddon_kclock** from **repository manager** (or `kpaperaddon_kclock.zip`).
+3. *(Optional, for Now Playing track display)* Install `nowplaying-cli` via Homebrew:
+   ```bash
+   brew install nowplaying-cli
+   ```
+4. Open **ktools Plugin Manager → plugins manager → kpaperaddon kclock** to configure the widget:
+   * **toggle clock** / **toggle date** / **toggle weather** / **toggle now playing**
+   * **toggle time format** (`24h` / `12h AM/PM`)
+   * **change city** (leave empty for automatic IP-based location)
+   * **change color** / **change clock font** / **change other font**
 
 ⠀
 
-## API & Architecture (For Addon Developers)
+---
 
-While `kpaper` handles the rendering, `kclock` serves as the official reference implementation for how to build background widgets safely. If you are building an addon that fetches data from the internet or runs continuous polling loops on the desktop layer, you must handle threading and sleep states carefully.
+## For Developers
 
-### 1. The Sleep Trapping Rule
-**Rule:** Background data widgets must destroy themselves or pause their timers when macOS goes to sleep.
-**Why:** If your widget leaves `QTimer` instances or `urllib.request` threads running while the Mac goes to sleep, the system freezes those threads abruptly. When the Mac wakes up, those threads can cause PyQt to crash. 
+### 1. Architecture & Implementation
+* **Host Integration (`kpaper`)**: Waits `2000 ms` via `QTimer.singleShot` and calls `kp.spawn_widget(lambda kt: ClockWidget(kt, self.config), interactive=False)` (desktop overlay level `-2147483622`, `setIgnoresMouseEvents_(True)`). Because `Plugin` holds the instance on `self.widget` (not `.shell`/`.window`/`.monitor`), `ktools.request_show()` never hides it when modal overlays open. When all four visibility toggles are disabled, `check_widget_state()` destroys `self.widget` cleanly.
+* **`ClockWidget` (`800x500`)**: Uses `WA_TranslucentBackground`, `WA_TransparentForMouseEvents`, and `WA_DeleteOnClose`. Runs three `QTimer`s: clock/date (`1000 ms`), media (`5000 ms`), and weather (`900000 ms` / 15 min, initial fetch delayed `3000 ms`).
+* **Background Workers (`QThread`)**:
+  * `WeatherThread`: Requests `https://wttr.in/<city>?format=%c%t` (`timeout=5`, `User-Agent: curl/7.68.0`) and emits `data_ready(str)` (or `"Weather N/A"` on failure).
+  * `NowPlayingThread`: Resolves `/opt/homebrew/bin/nowplaying-cli` (falling back to `shutil.which("nowplaying-cli")`), runs `nowplaying-cli get artist title` (`timeout=5`), formats `"♪ artist - title"` truncated at `60` characters.
+* **Sleep / Wake Lifecycle**: Subscribes to `NSWorkspaceWillSleepNotification` (`handleSleep_`) to stop all three timers and `.stop()` running workers cleanly, and `NSWorkspaceDidWakeNotification` (`handleWake_`) to restart timers or respawn `self.widget`.
 
-`kclock` listens for sleep notifications and destroys its widget:
+### 2. Configuration, Dependencies & Hooks
+* **Config (`kpaperaddon_kclock.json`, listed in `preserve`)**: Registered on `self.config_path`. Defaults:
+  ```json
+  {
+      "color": "rgba(255, 255, 255, 200)",
+      "clock_font": "Menlo",
+      "other_font": "Menlo",
+      "clock_enabled": true,
+      "date_enabled": false,
+      "weather_enabled": false,
+      "now_playing_enabled": false,
+      "weather_city": "",
+      "is_24h": true
+  }
+  ```
+* **Dependencies**: None (`dependencies: []`; `nowplaying-cli` binary optional when `now_playing_enabled` is `true`).
+* **Settings Callbacks (`inf.json["settings"]`)**:
+  * `"toggle clock"` → `Plugin.toggle_clock()`
+  * `"toggle date"` → `Plugin.toggle_date()`
+  * `"toggle weather"` → `Plugin.toggle_weather()`
+  * `"toggle now playing"` → `Plugin.toggle_now_playing()`
+  * `"toggle time format"` → `Plugin.toggle_time_format()`
+  * `"change city"` → `Plugin.change_city()` (`QInputDialog`)
+  * `"change color"` → `Plugin.change_color()` (`QColorDialog`, saves `rgba(r, g, b, 255)`)
+  * `"change clock font"` → `Plugin.change_clock_font()` (`QFontDialog`)
+  * `"change other font"` → `Plugin.change_other_font()` (`QFontDialog`)
+* **Hotkeys & Tray Actions**: `hotkeys: {}`, `get_actions()` returns `[]`.
+* **Lifecycle Hooks**:
+  * `on_screen_changed()` resolves `kp.get_target_screen_geometry()` (or primary screen) and forwards it to `ClockWidget.on_screen_changed(target_geom)` to re-center on monitor changes.
+  * `update_theme()` is a no-op (user-configured color stays constant over wallpaper).
+  * `unload()` unregisters the `NSWorkspace` observer and calls `_safe_destroy_widget()` (`ClockWidget.closeEvent` stops all timers, disconnects signals, stops `weather_worker` / `music_worker`, and deletes them).
+
+### 3. Reference Pattern: Sleep-Safe `kpaper` Widget
 ```python
-self.workspace_center = NSWorkspace.sharedWorkspace().notificationCenter()
-self.workspace_center.addObserver_selector_name_object_(
-    self, "handleSleep:", "NSWorkspaceWillSleepNotification", None
-)
-self.workspace_center.addObserver_selector_name_object_(
-    self, "handleWake:", "NSWorkspaceDidWakeNotification", None
-)
-
 def handleSleep_(self, notification):
-    self._safe_destroy_widget() # Destroy the UI and all QTimers
-
-def handleWake_(self, notification):
-    QTimer.singleShot(3000, self.hard_refresh_widget) # Rebuild the widget after wake
-```
-
-### 2. Thread Safety
-**Rule:** Never update UI components directly from background threads (like the `WeatherThread` or `NowPlayingThread`).
-**Why:** Qt strictly requires all UI updates to happen on the main thread. `kclock` uses PyQt Signals (`self.data_ready.emit(data)`) to safely pass the string back to the main thread where `self.weather_label.setText()` is called.
-
-### 3. Interfacing with kpaper
-**Rule:** Use `ktools.plugins.get('kpaper')` to fetch the active `kpaper` instance and inject your widget.
-**Why:** `kpaper` handles all the complex PyObjC desktop layer injection for you. You just need to pass it your PyQt widget.
-
-`kclock` does this seamlessly:
-```python
-# 1. Get the kpaper plugin instance
-kp = self.ktools.plugins.get('kpaper')
-
-if kp and hasattr(kp, 'spawn_widget'):
-    # 2. Spawn the widget using a lambda, marking it as non-interactive (so it ignores clicks)
-    self.widget = kp.spawn_widget(lambda kt: ClockWidget(kt, self.config), interactive=False)
-    
     if self.widget:
-        # 3. Ask kpaper which monitor it's currently rendering on
-        screen = kp.get_target_screen_geometry()
-        
-        # 4. Position your widget accordingly
-        self.widget.move(screen.x() + ..., screen.y() + ...)
+        self.widget.timer.stop()
+        self.widget.music_timer.stop()
+        self.widget.weather_timer.stop()
+        if self.widget.weather_worker and self.widget.weather_worker.isRunning():
+            self.widget.weather_worker.stop()
+        if self.widget.music_worker and self.widget.music_worker.isRunning():
+            self.widget.music_worker.stop()
 ```
-
-by kriaiss.

@@ -1,8 +1,15 @@
 {
   "name": "kpaperaddon kclock",
   "author": "kriaiss",
-  "version": "1.0.1",
-  "description": "clean desktop clock with date, weather and <<now playing>>; nowplaying-cli required",
+  "version": "1.0.2",
+  "ktools_version": "2.0.0",
+  "description": "desktop clock, date, weather, and now playing widget for kpaper",
+  "readme": "desktop clock, date, weather, and media track widget displayed directly on your wallpaper.\n\n**highlights:**\n- **toggleable elements**: independently show or hide clock (`24h`/`12h`), date, weather, and now playing track\n- **customization**: customize weather city, text color, clock font, and secondary font in plugin settings\n- **sleep-aware updates**: pauses updates during sleep and resumes automatically when your mac wakes\n\n**requires:** `kpaper`, optional `nowplaying-cli` (only for media track display) · **dependencies:** none",
+  "preview": "kclock_dark.png",
+  "screenshots": [
+    "kclock_dark.png",
+    "kclock_light.png"
+  ],
   "dependencies": [],
   "settings": [
     "toggle clock",
@@ -14,5 +21,8 @@
     "change color",
     "change clock font",
     "change other font"
+  ],
+  "preserve": [
+    "kpaperaddon_kclock.json"
   ]
 }
